@@ -1,0 +1,13 @@
+{
+    "model": "roberta-base",
+    "method": "full_fine_tuning",
+    "seed": 42,
+    "epochs": 3,
+    "batch_size": 8,
+    "learning_rate": 2e-05,
+    "weight_decay": 0.01,
+    "max_length": 128,
+    "precision": "fp16",
+    "train_samples": 67349,
+    "validation_samples": 872
+}

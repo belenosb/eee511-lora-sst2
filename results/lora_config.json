@@ -1,0 +1,20 @@
+{
+    "model": "roberta-base",
+    "method": "LoRA",
+    "rank": 8,
+    "alpha": 16,
+    "dropout": 0.05,
+    "target_modules": [
+        "query",
+        "value"
+    ],
+    "learning_rate": 0.0002,
+    "weight_decay": 0.01,
+    "batch_size": 8,
+    "epochs": 1,
+    "max_length": 128,
+    "precision": "fp16",
+    "seed": 42,
+    "train_samples": 67349,
+    "validation_samples": 872
+}

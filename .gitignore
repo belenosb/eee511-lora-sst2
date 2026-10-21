@@ -1,0 +1,30 @@
+# Jupyter temporary files
+.ipynb_checkpoints/
+
+# Python
+__pycache__/
+*.pyc
+
+# Local Python environments
+.venv/
+venv/
+env/
+
+# Secrets
+.env
+.env.*
+
+# Large model files
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+
+# Model output directories
+models/
+checkpoints/
+
+# Temporary files
+*.tmp
+*.log
