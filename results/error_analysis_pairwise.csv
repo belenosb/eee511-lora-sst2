@@ -1,0 +1,4 @@
+pair,prediction_agreement,prediction_disagreement,only_first_correct,only_second_correct,exact_mcnemar_p_unadjusted
+r4 vs r8,846,26,13,13,1.0
+r4 vs r16,850,22,10,12,0.8318119049072266
+r8 vs r16,850,22,10,12,0.8318119049072266

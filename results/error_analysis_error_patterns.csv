@@ -1,0 +1,9 @@
+error_pattern,examples
+All correct,789
+r4,8
+r8,8
+r16,5
+r4 + r8,4
+r4 + r16,5
+r8 + r16,5
+r4 + r8 + r16,48
