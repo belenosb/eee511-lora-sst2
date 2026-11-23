@@ -1,0 +1,102 @@
+{
+  "analysis": "Cross-rank SST-2 validation prediction and error-overlap analysis",
+  "dataset": "nyu-mll/glue:sst2",
+  "model": "roberta-base",
+  "seed": 42,
+  "validation_samples": 872,
+  "max_length": 128,
+  "ranks": [
+    4,
+    8,
+    16
+  ],
+  "per_rank": {
+    "r4": {
+      "correct": 807,
+      "errors": 65,
+      "accuracy": 0.9254587155963303,
+      "confusion_matrix": [
+        [
+          387,
+          41
+        ],
+        [
+          24,
+          420
+        ]
+      ]
+    },
+    "r8": {
+      "correct": 807,
+      "errors": 65,
+      "accuracy": 0.9254587155963303,
+      "confusion_matrix": [
+        [
+          391,
+          37
+        ],
+        [
+          28,
+          416
+        ]
+      ]
+    },
+    "r16": {
+      "correct": 809,
+      "errors": 63,
+      "accuracy": 0.9277522935779816,
+      "confusion_matrix": [
+        [
+          385,
+          43
+        ],
+        [
+          20,
+          424
+        ]
+      ]
+    }
+  },
+  "error_pattern_counts": {
+    "All correct": 789,
+    "r4": 8,
+    "r8": 8,
+    "r16": 5,
+    "r4 + r8": 4,
+    "r4 + r16": 5,
+    "r8 + r16": 5,
+    "r4 + r8 + r16": 48
+  },
+  "pairwise": [
+    {
+      "pair": "r4 vs r8",
+      "prediction_agreement": 846,
+      "prediction_disagreement": 26,
+      "only_first_correct": 13,
+      "only_second_correct": 13,
+      "exact_mcnemar_p_unadjusted": 1.0
+    },
+    {
+      "pair": "r4 vs r16",
+      "prediction_agreement": 850,
+      "prediction_disagreement": 22,
+      "only_first_correct": 10,
+      "only_second_correct": 12,
+      "exact_mcnemar_p_unadjusted": 0.8318119049072266
+    },
+    {
+      "pair": "r8 vs r16",
+      "prediction_agreement": 850,
+      "prediction_disagreement": 22,
+      "only_first_correct": 10,
+      "only_second_correct": 12,
+      "exact_mcnemar_p_unadjusted": 0.8318119049072266
+    }
+  ],
+  "limitations": [
+    "Single training run per rank (seed 42).",
+    "Alpha was fixed at 16, so alpha/r changed with rank.",
+    "Exploratory exact McNemar p-values are not adjusted for multiple comparisons.",
+    "SST-2 validation set only; no test-set labels or second dataset evaluated."
+  ]
+}
