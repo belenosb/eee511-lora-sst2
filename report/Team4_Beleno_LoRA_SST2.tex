@@ -1,0 +1,261 @@
+\documentclass[conference,10pt]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,multirow,tabularx}
+\usepackage{graphicx}
+\usepackage{cite}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+\hypersetup{pdfauthor={Bolivar Beleno, Sarvesh Kadam, Jacob Poland},pdftitle={Parameter-Efficient Fine-Tuning with LoRA: A RoBERTa-Base Study on SST-2},pdfsubject={EEE 511 Fall 2026 Team 4 Final Report}}
+\usepackage{float}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{balance}
+\graphicspath{{figures/}}
+\newcommand{\sst}{SST-2}
+\newcommand{\lora}{LoRA}
+\newcommand{\roberta}{RoBERTa-base}
+\newcommand{\trn}{\mathrm{train}}
+\begin{document}
+\title{Parameter-Efficient Fine-Tuning with LoRA:\\A RoBERTa-Base Study on SST-2 Sentiment Classification}
+\author{\IEEEauthorblockN{Bolivar Beleno \quad Sarvesh Kadam \quad Jacob Poland}
+\IEEEauthorblockA{Team 4, EEE 511 --- Artificial Neural Computation\\
+School of Electrical, Computer and Energy Engineering\\
+Arizona State University, Tempe, Arizona, USA}}
+\maketitle
+\begin{abstract}
+Fine-tuning a pretrained Transformer can yield strong task performance but requires maintaining and optimizing a large set of model weights. This project evaluates low-rank adaptation (LoRA) as a parameter-efficient alternative to full fine-tuning for binary sentiment classification on the Stanford Sentiment Treebank (SST-2) task. We compare full fine-tuning of RoBERTa-base with LoRA updates to attention query and value projections at ranks 4, 8, and 16. All four experiments train for one epoch with seed 42 and are evaluated on the same 872-example validation set. Full fine-tuning achieves 92.20\% accuracy using 124.65 million trainable parameters; LoRA reaches 92.55\% at ranks 4 and 8 and 92.78\% at rank 16 while updating 0.74--1.18 million parameters. In these runs, LoRA also reduces training time by approximately 40\% and peak PyTorch-allocated GPU memory by approximately 75\%. An additional paired error analysis finds 48 examples misclassified by all three LoRA configurations and a small majority-vote improvement to 92.89\%. The findings support LoRA's parameter efficiency in this constrained setting, but do not establish statistical superiority or an exact reproduction of the original paper's scores.
+\end{abstract}
+\begin{IEEEkeywords}
+low-rank adaptation, LoRA, parameter-efficient fine-tuning, RoBERTa, sentiment classification, SST-2, reproducibility
+\end{IEEEkeywords}
+
+\noindent\textbf{Project code and materials:} \url{https://github.com/belenosb/eee511-lora-sst2}\par
+
+\section{Introduction and Problem Definition}
+Pretrained neural language models provide transferable representations, but adapting all weights for each downstream task can be costly in optimizer state, training memory, and storage. For a model with approximately 125 million parameters, conventional full fine-tuning makes essentially all those parameters trainable. This motivates \emph{parameter-efficient fine-tuning} (PEFT), which retains a shared pretrained backbone while learning a much smaller task-specific update.
+
+The project's research question is: \emph{Can LoRA adapt RoBERTa-base to the GLUE SST-2 sentiment task with accuracy comparable to full fine-tuning while optimizing at least two orders of magnitude fewer parameters?} The input is a movie-review sentence; the output is one of two labels, negative (0) or positive (1). We adopt the success criteria from the approved problem definition: validation accuracy within roughly one percentage point of the locally trained full-fine-tuning baseline and a reduction of trainable parameters by at least $100\times$.
+
+Our work is an experimental study of the method introduced by Hu \emph{et al.}~\cite{hu2022lora}, not a proposal of a new adaptation algorithm. Its contributions are: (i) an implemented full-fine-tuning/LoRA comparison on a single consumer GPU; (ii) explicit accounting for adapters \emph{and} the trainable classification head; (iii) a rank sensitivity analysis at $r\in\{4,8,16\}$; and (iv) an optional paired prediction/error analysis and majority-vote ensemble. The latter analyses are identified as extra-credit extensions rather than evidence from the original paper.
+
+\section{Research Context and Approach}
+\subsection{Challenge Addressed in the Literature}
+Hu \emph{et al.}~\cite{hu2022lora} note that updating and storing a complete model copy per task scales poorly with model size. Earlier parameter-efficient methods include bottleneck adapter modules, which insert additional computational layers~\cite{houlsby2019}, and prefix tuning, which adjusts trainable prefix representations~\cite{li2021prefix}. LoRA instead learns an additive, low-rank update inside selected existing linear projections. Because the update can be algebraically merged with the pretrained matrix at inference, it need not add an additional sequential layer~\cite{hu2022lora}.
+
+This method addresses the specific problem of \emph{adaptation parameter count}, rather than eliminating the need to load or execute the pretrained model. LoRA still uses the frozen backbone to compute representations and propagates gradients through the computation graph to learn its adapters. Consequently, reductions in trainable parameters should not be confused with equal reductions in total GPU memory, compute, or inference cost.
+
+\subsection{LoRA Formulation and Parameter Accounting}
+For a pretrained linear transformation $W_0\in\mathbb{R}^{d_{\rm out}\times d_{\rm in}}$, LoRA freezes $W_0$ and learns matrices $A\in\mathbb{R}^{r\times d_{\rm in}}$ and $B\in\mathbb{R}^{d_{\rm out}\times r}$:
+\begin{equation}
+ h = W_0x + \frac{\alpha}{r}BAx,\qquad \Delta W = BA.
+ \label{eq:lora}
+\end{equation}
+The number of adapter parameters for that projection is
+\begin{equation}
+ N_{\rm LoRA}=r(d_{\rm in}+d_{\rm out}),
+ \label{eq:count}
+\end{equation}
+versus $d_{\rm in}d_{\rm out}$ trainable weights for a full update. A and B are trained while $W_0$ remains frozen. The scaling coefficient is $\alpha/r$.
+
+Our RoBERTa-base implementation has 12 Transformer layers with hidden dimension 768~\cite{liu2019roberta}. LoRA modifies the \emph{query} and \emph{value} projections of each layer, yielding 24 adapted matrices. For square $768\times768$ projections, the adapter count is
+\begin{equation}
+ N_{\rm adapters}=12\cdot2\cdot(768+768)r=36{,}864r.
+\end{equation}
+The binary-classification head is \emph{also trained} and contributes 592,130 parameters. Thus the total trainable LoRA configuration is
+\begin{equation}
+ N_{\rm trainable}(r)=36{,}864r+592{,}130.
+ \label{eq:total}
+\end{equation}
+In particular, ranks 4, 8, and 16 have 739,586, 887,042, and 1,181,954 trainable parameters, respectively. This differs from an \emph{adapter-only} count: excluding the head would overstate the efficiency of our actual implementation. For comparison, our full-fine-tuning classifier has 124,647,170 trainable parameters.
+
+\subsection{Why This Approach?}
+LoRA is well matched to the project for three reasons. First, the frozen Transformer provides a meaningful fixed feature extractor, and the attention updates allow the representations to adapt to the new sentiment task. Second, the low-rank parameterization is simple enough to verify analytically with~\eqref{eq:total}. Third, it allows a controlled study on an NVIDIA RTX 3070 with 8~GB VRAM, without relying on distributed training. SST-2 is an established GLUE benchmark for measuring binary text-classification accuracy~\cite{wang2018glue,socher2013sst}.
+
+\section{Experimental Design}
+\subsection{Dataset and Model}
+We use the GLUE SST-2 training split (67,349 labeled sentences: 29,780 negative and 37,569 positive) and the 872-example validation split (428 negative and 444 positive)~\cite{wang2018glue}. All methods use the same pretrained \texttt{roberta-base} checkpoint and tokenizer, truncation to 128 tokens, dynamic padding per minibatch, and validation accuracy as the primary measure. The separate GLUE test set is \emph{not} evaluated because its labels are not provided for direct local scoring.
+
+The baseline updates all pretrained weights and the randomly initialized two-class classification head. Our LoRA models freeze pretrained weights, insert adapters into each attention query and value projection, and retain the trainable classification head (\texttt{modules\_to\_save=["classifier"]}). All reported parameter counts are verified against PyTorch/PEFT trainable-parameter reports~\cite{peftdocs}.
+
+\begin{table}[t]
+\centering
+\caption{Training configuration (one run per model)}
+\label{tab:config}
+\setlength{\tabcolsep}{4pt}
+\footnotesize
+\begin{tabular}{@{}ll@{}}
+\toprule
+Setting & Value \\ \midrule
+Pretrained checkpoint & \texttt{roberta-base} \\
+Training / validation & 67,349 / 872 sentences \\
+Sequence limit; batch size & 128 tokens; 8 \\
+Training schedule & 1 epoch; 8,419 minibatches \\
+Optimizer; weight decay & AdamW; 0.01 \\
+Learning rate: full / LoRA & $2\times10^{-5}$ / $2\times10^{-4}$ \\
+Precision; clip norm & FP16 autocast; 1.0 \\
+Random seed; dropout & 42; LoRA dropout 0.05 \\
+Target modules; LoRA $\alpha$ & query, value; 16 \\
+Hardware & RTX 3070 (8 GB), Windows \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Training, Metrics, and Reproducibility}
+The code uses PyTorch, Hugging Face Transformers/Datasets, and PEFT. For each method we initialize from the pretrained checkpoint, fix Python/NumPy/PyTorch seeds to 42, and use a seeded shuffled training DataLoader. Training applies AdamW, FP16 automatic mixed precision with gradient scaling, gradient clipping at norm 1.0, and an unshuffled validation pass without gradient updates. Table~\ref{tab:config} describes the executed setup. The original proposal contemplated three epochs; the reported experiments actually use \emph{one epoch} to maintain a uniform feasible local training budget.
+
+Validation accuracy is $\sum_i\mathbf{1}[\hat y_i=y_i]/872$; validation loss is the example-weighted mean cross-entropy. Training time is wall-clock duration of the one-epoch training loop measured with CUDA synchronization. Peak GPU memory is \texttt{torch.cuda.max\_memory\_allocated()} divided by $1024^3$, i.e., \emph{GiB of memory allocated by PyTorch}, not GPU utilization or total system-level VRAM consumption. Each training run writes configuration, history, and checkpoint files with distinct method/rank prefixes. Public access to the project repository, linked on page 1, depends on repository visibility and permissions.
+
+\section{Core Experimental Results}
+\subsection{Accuracy and Efficiency Comparison}
+Table~\ref{tab:main} provides results recorded from the completed training runs. Full fine-tuning obtains $804/872=92.20\%$ accuracy. LoRA at ranks 4 and 8 each obtains $807/872=92.55\%$; rank 16 obtains $809/872=92.78\%$. Thus every tested LoRA configuration meets the proposal's target of remaining within one percentage point of the local baseline while training more than $100\times$ fewer parameters.
+
+\begin{table}[t]
+\centering
+\caption{Measured one-epoch results on the same SST-2 validation set}
+\label{tab:main}
+\setlength{\tabcolsep}{2.8pt}
+\scriptsize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Method & Acc.\,(\%) & Loss & Trainable & Time\,(s) & Mem.\,(GiB)\\
+\midrule
+Full FT & 92.20 & 0.2808 & 124.65M & 595.20 & 3.28\\
+LoRA $r=4$ & 92.55 & 0.2531 & 0.740M & 358.84 & 0.83\\
+LoRA $r=8$ & 92.55 & \textbf{0.2367} & 0.887M & 359.82 & 0.83\\
+LoRA $r=16$ & \textbf{92.78} & 0.2409 & 1.182M & 357.54 & 0.84\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Relative to full fine-tuning, LoRA uses approximately $168.54\times$ fewer trainable parameters at rank 4, $140.52\times$ at rank 8, and $105.46\times$ at rank 16. Rank 8 reduces the measured training time by $39.5\%$ and allocated memory by $74.7\%$ compared with the baseline. The small runtime differences among LoRA ranks (357.54--359.82 s) do not justify a meaningful speed ranking from one run. Their memory readings are likewise similar (0.83--0.84 GiB).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{accuracy_parameters.pdf}
+\caption{Trade-off between trainable parameter count and validation accuracy. The horizontal axis is logarithmic and the vertical axis is deliberately zoomed to expose small accuracy differences. Results are single runs, not confidence intervals.}
+\label{fig:tradeoff}
+\end{figure}
+
+Figure~\ref{fig:tradeoff} shows that even rank 4 achieves the same number of correct validation predictions as rank 8, with 147,456 fewer trainable parameters. Rank 16 improves accuracy by only $0.23$ percentage points (two additional correct reviews) relative to ranks 4 and 8. Conversely, rank 8 achieves the lowest validation \emph{loss}, illustrating that minimizing average cross-entropy and maximizing the count of correct predictions do not always identify the same configuration.
+
+\subsection{Class-Specific Behavior}
+We use the order $[\text{negative},\text{positive}]$ for both true and predicted labels. The confusion matrices for ranks 4, 8, and 16 are respectively
+\begin{equation}
+\begin{bmatrix}387&41\\24&420\end{bmatrix},\quad
+\begin{bmatrix}391&37\\28&416\end{bmatrix},\quad
+\begin{bmatrix}385&43\\20&424\end{bmatrix}.
+\end{equation}
+Negative-class recall equals $\mathrm{TN}/(\mathrm{TN}+\mathrm{FP})$, while positive-class recall equals $\mathrm{TP}/(\mathrm{TP}+\mathrm{FN})$ under this convention. Rank 8 yields the best negative recall (91.36\%); rank 16 yields the best positive recall (95.50\%), but the lowest negative recall (89.95\%). The small aggregate improvements therefore mask shifts in which class receives more errors. Rank alone does not prove a causal change in sentiment bias; stochastic training and changes in $\alpha/r$ are potential confounders.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{confusion_matrices.pdf}
+\caption{Validation confusion matrices for ranks 4, 8, and 16, in row=true / column=predicted order. Each evaluation has 428 negative and 444 positive examples.}
+\label{fig:cm}
+\end{figure}
+
+\section{Relation to the Key Paper and Discussion}
+The LoRA paper reports, for its RoBERTa-base SST-2 experiments, 94.8\% for full fine-tuning (125.0M trainable parameters) and $95.1\pm0.2\%$ for LoRA (approximately 0.3M trainable parameters)~\cite{hu2022lora,officialrepo}. These are \emph{published reference results}, not outputs of our code. Both local methods are approximately 2.5--2.6 percentage points below their respective published accuracies. This gap is consistent with important protocol differences, especially the one-epoch local schedule, but we have not isolated its cause experimentally.
+
+\begin{table}[t]
+\centering
+\caption{Published benchmark versus this local reproduction}
+\label{tab:literature}
+\setlength{\tabcolsep}{4pt}
+\footnotesize
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Source & Method & Trainable & SST-2 acc.\\
+\midrule
+Hu \emph{et al.}~\cite{hu2022lora} & Full FT & 125.0M & 94.8\%\\
+Hu \emph{et al.} & LoRA & $\sim$0.3M & $95.1\pm0.2\%$\\
+This study & Full FT & 124.65M & 92.20\%\\
+This study & LoRA $r=8$ & 0.887M & 92.55\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Our PEFT configuration also trains a 592,130-parameter classification head. Therefore our 0.740--1.182M trainable-parameter totals must not be compared to the paper's 0.3M as if they used identical head accounting and adaptation settings. Nevertheless, the experiment supports the paper's central architectural claim: a much smaller task-specific parameter set can retain comparable \emph{local} task accuracy. It does not independently verify the paper's full multi-task, multi-seed, hardware, or inference-latency findings.
+
+A subtle result is the limited sensitivity of total allocated memory to rank. From $r=4$ to $r=16$, trainable parameters increase by 442,368, but the dominant pretrained backbone, activations, and input dimensions remain fixed. With FP32 parameters, gradients, and two Adam moment tensors, the extra rank-dependent optimizer/storage contribution is only on the order of 7 MB, before temporary buffers and implementation effects. The observed 0.01 GiB increase is therefore plausible. No GPU utilization trace was collected, so these figures should not be described as GPU utilization percentages.
+
+Finally, constant $\alpha=16$ means the nominal LoRA multipliers are $\alpha/r=4$, 2, and 1 for ranks 4, 8, and 16. The rank sweep changes both rank and scale; it is a comparison of three \emph{implemented configurations}, not a perfectly controlled estimate of rank's independent effect. We selected the same LoRA learning rate across ranks, while the full-fine-tuning baseline deliberately used a lower learning rate, following common PEFT practice rather than optimizing all conditions to a shared optimum.
+
+\section{Limitations, Open Directions, and Conclusion}
+\textbf{Limitations.} Each method was trained once with seed 42 for one epoch. Fixing a seed improves reproducibility but does not quantify variation, and GPU computations are not guaranteed bitwise deterministic. The 872-example validation set is small for differences of two or three correct predictions; moreover, inspecting multiple ranks on this same validation split creates a model-selection bias. We did not tune all methods equally, evaluate a held-out test set, or study other datasets and model sizes. Hardware-specific time and PyTorch allocation numbers should not be generalized to other accelerators or system-level GPU usage.
+
+\textbf{Open directions.} A better-controlled follow-up would use several seeds, a shared $\alpha/r$ across ranks, and multiple epochs with checkpoint selection on a separate validation set, then evaluate once on untouched test labels. Other useful extensions include calibration, alternative adapter placements, robustness to domain shifts, and measuring inference latency and total GPU memory with a system profiler. The error-overlap analysis in the extra-credit section identifies persistent shared mistakes but does not explain their linguistic causes.
+
+\textbf{Conclusion.} On our single-epoch SST-2 study, LoRA matched or slightly exceeded the locally trained full-fine-tuning baseline while updating $105$--$169\times$ fewer parameters. All tested ranks performed similarly, and the largest observed accuracy difference amounted to only a handful of validation examples. The evidence therefore favors a cautious conclusion of parameter efficiency and comparable local accuracy, rather than a claim that higher rank or LoRA is statistically superior. The optional analysis on the following page examines how the models' individual decisions differ.
+
+\begin{thebibliography}{10}
+\bibitem{hu2022lora} E. J. Hu \emph{et al.}, ``LoRA: Low-Rank Adaptation of Large Language Models,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2022. [Online]. Available: \url{https://openreview.net/forum?id=nZeVKeeFYf9}
+\bibitem{liu2019roberta} Y. Liu \emph{et al.}, ``RoBERTa: A Robustly Optimized BERT Pretraining Approach,'' arXiv:1907.11692, 2019.
+\bibitem{wang2018glue} A. Wang \emph{et al.}, ``GLUE: A Multi-Task Benchmark and Analysis Platform for Natural Language Understanding,'' in \emph{Proc. EMNLP Workshop BlackboxNLP}, 2018, pp. 353--355.
+\bibitem{socher2013sst} R. Socher \emph{et al.}, ``Recursive Deep Models for Semantic Compositionality Over a Sentiment Treebank,'' in \emph{Proc. EMNLP}, 2013, pp. 1631--1642.
+\bibitem{houlsby2019} N. Houlsby \emph{et al.}, ``Parameter-Efficient Transfer Learning for NLP,'' in \emph{Proc. ICML}, 2019, pp. 2790--2799.
+\bibitem{li2021prefix} X. L. Li and P. Liang, ``Prefix-Tuning: Optimizing Continuous Prompts for Generation,'' in \emph{Proc. ACL-IJCNLP}, 2021, pp. 4582--4597.
+\bibitem{peftdocs} Hugging Face, ``PEFT: LoRA documentation.'' [Online]. Available: \url{https://huggingface.co/docs/peft/main/conceptual_guides/lora}
+\bibitem{officialrepo} Microsoft, ``LoRA: official implementation and benchmark tables.'' [Online]. Available: \url{https://github.com/microsoft/LoRA}
+\bibitem{dietterich1998} T. G. Dietterich, ``Approximate statistical tests for comparing supervised classification learning algorithms,'' \emph{Neural Computation}, vol. 10, no. 7, pp. 1895--1923, 1998.
+\end{thebibliography}
+
+% The instructor permits one additional page for extra-credit work.
+\clearpage
+\section*{Extra-Credit Extension: Rank-Dependent Error Overlap and Ensemble Voting}
+\addcontentsline{toc}{section}{Extra-Credit Extension}
+\noindent\textbf{Question and method.} Aggregate accuracy hides whether independently fine-tuned rank configurations fail on the same examples. We reconstructed the three trained LoRA models from their saved checkpoints, ran \emph{inference only} on the same 872 ordered validation sentences, and verified the predictions reproduced the recorded confusion matrices. For every review, we recorded the exact subset of ranks that predicted the wrong label. Pairwise disagreement counts and exact McNemar-style binomial tests use paired outcomes rather than treating predictions as independent samples~\cite{dietterich1998}. No additional model training was required.
+
+\begin{table}[H]
+\centering
+\caption{Exclusive error membership across three LoRA ranks}
+\label{tab:errors}
+\setlength{\tabcolsep}{3.5pt}
+\footnotesize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Models wrong on review & Reviews & Share of 872 \\
+\midrule
+Only $r=4$ & 8 & 0.92\% \\
+Only $r=8$ & 8 & 0.92\% \\
+Only $r=16$ & 5 & 0.57\% \\
+$r=4$ and $r=8$ only & 4 & 0.46\% \\
+$r=4$ and $r=16$ only & 5 & 0.57\% \\
+$r=8$ and $r=16$ only & 5 & 0.57\% \\
+All three wrong & \textbf{48} & \textbf{5.50\%} \\
+All three correct & 789 & 90.48\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{error_membership.pdf}
+\caption{Exclusive memberships of validation errors. Each bar counts examples on which exactly the indicated ranks were wrong.}
+\label{fig:overlap}
+\end{figure}
+
+\noindent\textbf{Results.} As shown in Table~\ref{tab:errors} and Fig.~\ref{fig:overlap}, 48 reviews were misclassified by \emph{all three} models, while 35 reviews exhibited at least one prediction disagreement. Across all 872 examples, the three predictions were identical on 837 reviews (95.99\%). Pairwise disagreements were 26 reviews for $r=4$ versus $r=8$ and 22 for each comparison involving $r=16$. The pairs differ in the direction of their errors, not only in their accuracy. For example, rank 16 makes fewer positive-class mistakes but more negative-class mistakes than rank 8.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{disagreement.pdf}
+\caption{Number of different binary predictions between ranks on the same validation reviews; diagonal entries are zero.}
+\label{fig:disagree}
+\end{figure}
+
+\noindent\textbf{Paired significance check.} For $r=4$ versus $r=8$, the numbers of examples uniquely correct for each rank are 13 and 13 (exact two-sided McNemar $p=1.000$). For $r=8$ versus $r=16$, they are 10 and 12 (exact $p\approx0.832$), where the latter rank is uniquely correct on 12. These unadjusted tests offer no evidence of a meaningful difference in per-example accuracy at conventional significance levels; they do not establish rank equivalence either.
+
+\noindent\textbf{Three-model majority vote.} Because the task is binary, the vote of the three classifiers is unambiguous. It is wrong when two or all three classifiers are wrong:
+\begin{align}
+ N_{\rm vote\ wrong}&=4+5+5+48=62,\\
+ \mathrm{Acc}_{\rm vote}&=\frac{872-62}{872}=\boxed{92.89\%}.
+\end{align}
+The ensemble gets 810 reviews right, just one more than rank 16 alone (809). This verifies a small gain from complementary errors, but three forward passes are required at inference, so the ensemble is \emph{not} more efficient than one LoRA model. The validation set was also used to inspect the ranks, so ensemble accuracy is exploratory rather than an unbiased held-out test result.
+
+\noindent\textbf{Takeaway.} A rank sweep adds information beyond parameter count only when the actual predictions are inspected: most errors are shared, disagreement is confined to 4.01\% of the validation set, and simple voting yields only a marginal improvement. Future work should replicate these findings across random seeds and datasets before drawing conclusions about robustness or model diversity.
+
+\end{document}
